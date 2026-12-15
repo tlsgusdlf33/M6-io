@@ -5,7 +5,7 @@
 #   결과물(AAB/APK)은 비공개 저장소 릴리스에만 올립니다 (이 저장소에는 남기지 않음).
 # - 실행: Actions 탭에서 손으로(Run workflow) 또는 매일 정해진 시각(비공개 저장소에 새 커밋이 있을 때만).
 #   외부인의 PR 로는 절대 실행되지 않습니다 (pull_request 트리거 없음 + 저장소 주인만 손으로 실행 가능).
-# - 끝나면 공개 빌드 로그(실행 기록)를 지웁니다.
+# - 성공하면 이전 공개 빌드 로그(실행 기록)를 지웁니다. 실패한 빌드는 원인 확인을 위해 남깁니다.
 name: Starship Battle Build
 
 on:
@@ -25,9 +25,6 @@ on:
   push:
     paths:
       - ".github/workflows/starship-battle-build.yml"
-  workflow_run:
-    workflows: ["Starship Battle Build"]
-    types: [completed]
 
 permissions:
   contents: read
@@ -232,22 +229,6 @@ jobs:
 
       - name: 이전 빌드 로그 삭제
         if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/${{ github.repository }}/actions/workflows/${APP_FILE}-build.yml/runs?per_page=100" \
-            -q '.workflow_runs[] | select(.status=="completed") | .id' | while read -r id; do
-            [ "$id" != "${{ github.run_id }}" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null && echo "삭제: $id"
-          done || true
-
-  # 빌드가 끝난 직후, 방금 끝난 빌드의 로그(실행 기록)까지 지운다
-  delete-logs:
-    # 성공한 빌드의 로그만 지운다 (실패한 빌드는 원인 확인을 위해 남김)
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.conclusion != 'failure'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: 끝난 실행 기록 모두 삭제
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
