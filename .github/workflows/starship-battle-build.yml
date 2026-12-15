@@ -44,11 +44,12 @@ env:
 
 jobs:
   build:
-    # 저장소 주인 계정에서, 손으로 실행했거나 예약 실행일 때만
+    # 저장소 주인 계정에서: 예약 실행, 주인의 손 실행, 쓰기 권한자의 빌드 파일 push 일 때만 (외부인 PR 불가)
     if: >-
       github.repository_owner == 'tlsgusdlf33' &&
       (github.event_name == 'schedule' ||
-       ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.actor == github.repository_owner))
+       github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -230,7 +231,7 @@ jobs:
           echo "공개 저장소 검사 통과 (빌드 후)"
 
       - name: 이전 빌드 로그 삭제
-        if: always()
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -241,7 +242,8 @@ jobs:
 
   # 빌드가 끝난 직후, 방금 끝난 빌드의 로그(실행 기록)까지 지운다
   delete-logs:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'workflow_run'
+    # 성공한 빌드의 로그만 지운다 (실패한 빌드는 원인 확인을 위해 남김)
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.conclusion != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
