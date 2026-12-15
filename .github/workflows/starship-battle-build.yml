@@ -1,0 +1,241 @@
+# 스타쉽 배틀 (Starship Battle) 안드로이드 빌드
+#
+# - 이 공개 저장소에는 이 빌드 파일만 둡니다. 앱 코드·서명 키·비밀번호는 비공개 저장소(tlsgusdlf33/M6)에만 있습니다.
+# - 빌드 때 Secrets 의 M6_TOKEN 으로 비공개 저장소를 받아 빌드·서명하고,
+#   결과물(AAB/APK)은 비공개 저장소 릴리스에만 올립니다 (이 저장소에는 남기지 않음).
+# - 실행: Actions 탭에서 손으로(Run workflow) 또는 매일 정해진 시각(비공개 저장소에 새 커밋이 있을 때만).
+#   외부인의 PR 로는 절대 실행되지 않습니다 (pull_request 트리거 없음 + 저장소 주인만 손으로 실행 가능).
+# - 끝나면 공개 빌드 로그(실행 기록)를 지웁니다.
+name: Starship Battle Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "비공개 저장소에 변경이 없어도 빌드"
+        type: boolean
+        default: true
+      upload_play:
+        description: "구글 플레이에 자동 업로드 (play/play.json 이 있을 때)"
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 18 * * *" # 매일 한국 시간 03:17
+  workflow_run:
+    workflows: ["Starship Battle Build"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: starship-battle-build
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: tlsgusdlf33/M6
+  PACKAGE_NAME: com.hulkmacaron.starshipbattle
+  APP_FILE: starship-battle
+
+jobs:
+  build:
+    # 저장소 주인 계정에서, 손으로 실행했거나 예약 실행일 때만
+    if: >-
+      github.repository_owner == 'tlsgusdlf33' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 공개 저장소 받기 (검사용)
+        uses: actions/checkout@v4
+        with:
+          path: public
+          persist-credentials: false
+
+      - name: 공개 저장소 검사 (빌드 전)
+        run: |
+          cd public
+          bad=0
+          # 1) 금지 파일: 키스토어, 키, 비밀번호 파일, 빌드 결과물, 앱 소스
+          while IFS= read -r f; do
+            case "$f" in
+              *.jks|*.keystore|*.p12|*.pfx|*.pem|*.key|*.aab|*.apk|*.der) echo "::error::키·빌드 파일 발견: $f"; bad=1 ;;
+              *play.json|*google-services.json|*signing.env|*service-account*.json|*.env) echo "::error::비밀 파일 발견: $f"; bad=1 ;;
+              *.kt|*.kts|*.java|*.gradle|*AndroidManifest.xml|*gradle.properties|*proguard-rules.pro) echo "::error::앱 소스 발견: $f"; bad=1 ;;
+            esac
+          done < <(git ls-files)
+          # 2) 금지 내용: 비밀 키·토큰·비밀번호 값
+          if git grep -nIE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|"private_key": *"-----BEGIN|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|SB_(STORE|KEY)_PASSWORD=[A-Za-z0-9]{8,}|storePassword *= *"[^"$]' -- . ':!*.md' >/dev/null 2>&1; then
+            echo "::error::비밀 값으로 보이는 내용이 있습니다 (파일 이름만 표시)"
+            git grep -lIE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|"private_key": *"-----BEGIN|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|SB_(STORE|KEY)_PASSWORD=[A-Za-z0-9]{8,}|storePassword *= *"[^"$]' -- . ':!*.md' || true
+            bad=1
+          fi
+          if [ "$bad" != 0 ]; then
+            echo "::error::공개 저장소에 키스토어·비밀번호·앱 소스가 있습니다. 비공개 저장소로 옮기고 다시 실행하세요."
+            exit 1
+          fi
+          echo "공개 저장소 검사 통과"
+
+      - name: 비공개 저장소 받기
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PRIVATE_REPO }}
+          token: ${{ secrets.M6_TOKEN }}
+          path: app-src
+          fetch-depth: 1
+
+      - name: 변경 확인 (예약 실행은 새 커밋이 있을 때만 빌드)
+        id: changed
+        env:
+          GH_TOKEN: ${{ secrets.M6_TOKEN }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          sha=$(git -C app-src rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          last=$(gh release view --repo "$PRIVATE_REPO" --json body -q .body 2>/dev/null | sed -n 's/^commit: //p' | head -1 || true)
+          if [ "$FORCE" != "true" ] && [ "$last" = "$sha" ]; then
+            echo "새 커밋이 없어 빌드를 건너뜁니다."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.changed.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: 서명 키 준비 (없으면 만들어 비공개 저장소에 보관)
+        if: steps.changed.outputs.skip != 'true'
+        working-directory: app-src
+        run: |
+          mkdir -p signing
+          if [ ! -f signing/upload.jks ] || [ ! -f signing/signing.env ]; then
+            pw=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)
+            echo "::add-mask::$pw"
+            keytool -genkeypair -v -keystore signing/upload.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$pw" -keypass "$pw" -dname "CN=hulkmacaron, OU=Starship Battle, O=hulkmacaron, C=KR" >/dev/null 2>&1
+            printf 'SB_STORE_PASSWORD=%s\nSB_KEY_PASSWORD=%s\nSB_KEY_ALIAS=upload\n' "$pw" "$pw" > signing/signing.env
+            git config user.name "starship-battle-build"
+            git config user.email "actions@users.noreply.github.com"
+            git add signing/upload.jks signing/signing.env
+            git commit -q -m "업로드 서명 키 자동 생성 [skip ci]"
+            git push -q origin HEAD
+            echo "새 업로드 키를 만들어 비공개 저장소 signing/ 에 보관했습니다."
+          fi
+
+      - name: 빌드 (AAB + APK)
+        if: steps.changed.outputs.skip != 'true'
+        id: build
+        working-directory: app-src
+        run: |
+          # 비밀번호는 파일에서 읽어 로그에 가린다 (파일 내용은 출력하지 않음)
+          while IFS='=' read -r k v; do
+            case "$k" in SB_STORE_PASSWORD|SB_KEY_PASSWORD|SB_KEY_ALIAS) echo "::add-mask::$v"; export "$k=$v" ;; esac
+          done < signing/signing.env
+          export SB_KEYSTORE="$PWD/signing/upload.jks"
+          # 버전: versionCode 는 시각 기반으로 항상 증가, versionName 은 1.0.<실행 번호>
+          vc=$(( ( $(date +%s) - 1765000000 ) / 60 ))
+          vn="1.0.${{ github.run_number }}"
+          echo "versionCode=$vc" >> "$GITHUB_OUTPUT"
+          echo "versionName=$vn" >> "$GITHUB_OUTPUT"
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json 이 없어 구글 로그인·클라우드 저장·랭킹이 꺼진 상태로 빌드합니다."
+          fi
+          chmod +x gradlew
+          ./gradlew --no-daemon -q bundleRelease assembleRelease -PversionCode="$vc" -PversionName="$vn"
+          mkdir -p ../out
+          cp app/build/outputs/bundle/release/app-release.aab "../out/$APP_FILE-$vn.aab"
+          cp app/build/outputs/apk/release/app-release.apk "../out/$APP_FILE-$vn.apk"
+          ls -la ../out
+
+      - name: 구글 플레이 업로드 (테스트 + 프로덕션)
+        if: steps.changed.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.upload_play)
+        working-directory: app-src
+        run: |
+          if [ ! -f play/play.json ]; then
+            echo "::notice::play/play.json 이 없어 구글 플레이 업로드를 건너뜁니다."
+            exit 0
+          fi
+          python3 -m pip install -q --disable-pip-version-check google-api-python-client google-auth
+          tracks=$(grep -vE '^\s*(#|$)' play/tracks.txt 2>/dev/null | tr '\n' ' ')
+          [ -z "$tracks" ] && tracks="internal production"
+          python3 tools/play_upload.py play/play.json "$PACKAGE_NAME" \
+            "../out/$APP_FILE-${{ steps.build.outputs.versionName }}.aab" \
+            "${{ steps.build.outputs.versionName }}" $tracks
+
+      - name: 비공개 저장소 릴리스에 올리고 구버전 삭제
+        if: steps.changed.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.M6_TOKEN }}
+          VN: ${{ steps.build.outputs.versionName }}
+          VC: ${{ steps.build.outputs.versionCode }}
+        run: |
+          SHA=$(git -C app-src rev-parse HEAD)
+          tag="v$VN"
+          printf 'commit: %s\nversionCode: %s\n\n- %s-%s.aab : 구글 플레이 콘솔에 올리는 파일\n- %s-%s.apk : 폰에 바로 설치해 보는 파일\n' \
+            "$SHA" "$VC" "$APP_FILE" "$VN" "$APP_FILE" "$VN" > notes.txt
+          gh release create "$tag" out/* --repo "$PRIVATE_REPO" --target "$SHA" --title "스타쉽 배틀 $VN" --notes-file notes.txt --latest
+          # 최신 릴리스만 남기고 모두 삭제 (태그 포함)
+          gh release list --repo "$PRIVATE_REPO" --limit 200 --json tagName -q '.[].tagName' | while read -r t; do
+            if [ "$t" != "$tag" ]; then
+              gh release delete "$t" --repo "$PRIVATE_REPO" --yes --cleanup-tag && echo "구버전 삭제: $t"
+            fi
+          done
+
+      - name: 작업 폴더 정리
+        if: always()
+        run: rm -rf app-src out notes.txt
+
+      - name: 공개 저장소 검사 (빌드 후)
+        if: always()
+        run: |
+          cd public
+          bad=0
+          # 1) 금지 파일: 키스토어, 키, 비밀번호 파일, 빌드 결과물, 앱 소스
+          while IFS= read -r f; do
+            case "$f" in
+              *.jks|*.keystore|*.p12|*.pfx|*.pem|*.key|*.aab|*.apk|*.der) echo "::error::키·빌드 파일 발견: $f"; bad=1 ;;
+              *play.json|*google-services.json|*signing.env|*service-account*.json|*.env) echo "::error::비밀 파일 발견: $f"; bad=1 ;;
+              *.kt|*.kts|*.java|*.gradle|*AndroidManifest.xml|*gradle.properties|*proguard-rules.pro) echo "::error::앱 소스 발견: $f"; bad=1 ;;
+            esac
+          done < <(git ls-files)
+          # 2) 금지 내용: 비밀 키·토큰·비밀번호 값
+          if git grep -nIE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|"private_key": *"-----BEGIN|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|SB_(STORE|KEY)_PASSWORD=[A-Za-z0-9]{8,}|storePassword *= *"[^"$]' -- . ':!*.md' >/dev/null 2>&1; then
+            echo "::error::비밀 값으로 보이는 내용이 있습니다 (파일 이름만 표시)"
+            git grep -lIE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|"private_key": *"-----BEGIN|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|SB_(STORE|KEY)_PASSWORD=[A-Za-z0-9]{8,}|storePassword *= *"[^"$]' -- . ':!*.md' || true
+            bad=1
+          fi
+          if [ "$bad" != 0 ]; then
+            echo "::error::공개 저장소에 키스토어·비밀번호·앱 소스가 있습니다. 비공개 저장소로 옮기고 다시 실행하세요."
+            exit 1
+          fi
+          echo "공개 저장소 검사 통과 (빌드 후)"
+
+      - name: 이전 빌드 로그 삭제
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows/${APP_FILE}-build.yml/runs?per_page=100" \
+            -q '.workflow_runs[] | select(.status=="completed") | .id' | while read -r id; do
+            [ "$id" != "${{ github.run_id }}" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null && echo "삭제: $id"
+          done || true
+
+  # 빌드가 끝난 직후, 방금 끝난 빌드의 로그(실행 기록)까지 지운다
+  delete-logs:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 끝난 실행 기록 모두 삭제
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows/${APP_FILE}-build.yml/runs?per_page=100" \
+            -q '.workflow_runs[] | select(.status=="completed") | .id' | while read -r id; do
+            [ "$id" != "${{ github.run_id }}" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null && echo "삭제: $id"
+          done || true
