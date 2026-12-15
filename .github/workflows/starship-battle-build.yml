@@ -21,6 +21,10 @@ on:
         default: true
   schedule:
     - cron: "17 18 * * *" # 매일 한국 시간 03:17
+  # 저장소 주인이 이 빌드 파일을 고쳐 올리면 바로 빌드 (외부인 PR 은 push 이벤트가 아니므로 실행되지 않음)
+  push:
+    paths:
+      - ".github/workflows/starship-battle-build.yml"
   workflow_run:
     workflows: ["Starship Battle Build"]
     types: [completed]
@@ -44,7 +48,7 @@ jobs:
     if: >-
       github.repository_owner == 'tlsgusdlf33' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner))
+       ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.actor == github.repository_owner))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -90,7 +94,7 @@ jobs:
         id: changed
         env:
           GH_TOKEN: ${{ secrets.M6_TOKEN }}
-          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          FORCE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.force) }}
         run: |
           sha=$(git -C app-src rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -146,7 +150,8 @@ jobs:
             echo "::warning::app/google-services.json 이 없어 구글 로그인·클라우드 저장·랭킹이 꺼진 상태로 빌드합니다."
           fi
           chmod +x gradlew
-          ./gradlew --no-daemon -q bundleRelease assembleRelease -PversionCode="$vc" -PversionName="$vn"
+          set -o pipefail
+          ./gradlew --no-daemon -q bundleRelease assembleRelease -PversionCode="$vc" -PversionName="$vn" 2>&1 | tee ../build.log
           mkdir -p ../out
           cp app/build/outputs/bundle/release/app-release.aab "../out/$APP_FILE-$vn.aab"
           cp app/build/outputs/apk/release/app-release.apk "../out/$APP_FILE-$vn.apk"
@@ -186,9 +191,18 @@ jobs:
             fi
           done
 
+      - name: 실패하면 오류 내용을 비공개 저장소 릴리스(build-failed)에 남김
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.M6_TOKEN }}
+        run: |
+          { echo "빌드 실패 (실행 번호 ${{ github.run_number }})"; echo; echo '```'; tail -c 50000 build.log 2>/dev/null || echo "빌드 로그 없음 (빌드 전 단계에서 실패)"; echo '```'; } > fail.txt
+          gh release delete build-failed --repo "$PRIVATE_REPO" --yes --cleanup-tag 2>/dev/null || true
+          gh release create build-failed --repo "$PRIVATE_REPO" --title "빌드 실패" --notes-file fail.txt --prerelease || true
+
       - name: 작업 폴더 정리
         if: always()
-        run: rm -rf app-src out notes.txt
+        run: rm -rf app-src out notes.txt build.log fail.txt
 
       - name: 공개 저장소 검사 (빌드 후)
         if: always()
