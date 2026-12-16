@@ -1,4 +1,4 @@
-# 빌드 요청: 2026-12-16T03:41:44Z
+# 빌드 요청: 2026-12-16T03:46:36Z
 # 스타쉽 배틀 (Starship Battle) 안드로이드 빌드
 #
 # - 이 공개 저장소에는 이 빌드 파일만 둡니다. 앱 코드·서명 키·비밀번호는 비공개 저장소(tlsgusdlf33/M6)에만 있습니다.
@@ -150,7 +150,15 @@ jobs:
           fi
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon -q bundleRelease assembleRelease -PversionCode="$vc" -PversionName="$vn" 2>&1 | tee ../build.log
+          # 라이브러리 저장소가 일시적으로 거부(429)하면 간격을 두고 최대 3번 다시 시도
+          ok=0
+          for try in 1 2 3; do
+            if ./gradlew --no-daemon -q bundleRelease assembleRelease -PversionCode="$vc" -PversionName="$vn" 2>&1 | tee ../build.log; then ok=1; break; fi
+            grep -qE '429|Could not (resolve|GET|get resource)|timed out|Connection reset' ../build.log || break
+            echo "::warning::라이브러리 다운로드 실패, $((try * 60))초 뒤 다시 시도 ($try/3)"
+            sleep $((try * 60))
+          done
+          [ "$ok" = 1 ]
           mkdir -p ../out
           cp app/build/outputs/bundle/release/app-release.aab "../out/$APP_FILE-$vn.aab"
           cp app/build/outputs/apk/release/app-release.apk "../out/$APP_FILE-$vn.apk"
