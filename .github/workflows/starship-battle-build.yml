@@ -1,4 +1,4 @@
-# 빌드 요청: 2026-12-16T11:29:09Z
+# 빌드 요청: 2026-12-16T11:45:48Z
 # 스타쉽 배틀 (Starship Battle) 안드로이드 빌드
 #
 # - 이 공개 저장소에는 이 빌드 파일만 둡니다. 앱 코드·서명 키·비밀번호는 비공개 저장소(tlsgusdlf33/M6)에만 있습니다.
@@ -110,6 +110,22 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            app-src/**/*.gradle.kts
+            app-src/gradle/wrapper/gradle-wrapper.properties
+
+      # Maven Central 429 회피: Google 의 Maven Central 미러를 먼저 사용
+      - name: Maven mirror
+        if: steps.changed.outputs.skip != 'true'
+        run: |
+          mkdir -p ~/.gradle/init.d
+          m='https://maven-central.storage-download.googleapis.com/maven2/'
+          fix="{ r -> if (r instanceof MavenArtifactRepository && r.url.toString().contains('repo.maven.apache.org')) r.url = '$m' }"
+          printf '%s\n' 'settingsEvaluated { st ->' \
+            "  st.pluginManagement.repositories.all $fix" \
+            "  st.dependencyResolutionManagement.repositories.all $fix" \
+            '}' > ~/.gradle/init.d/mirror.gradle
 
       - name: 서명 키 준비 (없으면 만들어 비공개 저장소에 보관)
         if: steps.changed.outputs.skip != 'true'
